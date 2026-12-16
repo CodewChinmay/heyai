@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from urllib import error, request
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 DIR = Path.home() / ".heyai"
 CFG = DIR / "config.json"
 
@@ -478,6 +478,153 @@ def mask(t):
     return t
 
 
+    # ---------- natural language -> command ----------
+
+def nl_prompt(english, cwd):
+    import platform
+    return f"""Convert this plain-English request into ONE shell command.
+
+Request: {english}
+OS: {platform.system()}
+Shell: {os.environ.get("SHELL", "/bin/sh")}
+Working directory: {cwd}
+
+Rules:
+- Return a SINGLE shell command that does exactly what was asked.
+- Prefer safe, read-only commands unless the user clearly asked for a change.
+- Never emit `rm -rf /`, `mkfs`, `dd of=/dev/...`, or `| sh` unless explicitly requested.
+- Do NOT execute anything.
+- If ambiguous, pick the most common reasonable interpretation.
+- If the request is impossible or unsafe, set COMMAND to NONE.
+
+Reply in EXACTLY this format, nothing else:
+
+COMMAND: <one shell command, or NONE>
+EXPLAIN: <one short sentence>
+RISK: <safe|caution|dangerous> — <short reason>"""
+
+
+def parse_nl(text):
+    cmd, explain, risk, reason = None, "", "safe", ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = re.match(r"^COMMAND\s*:\s*(.+)$", line, re.I)
+        if m:
+            cmd = m.group(1).strip().strip("`").strip()
+            continue
+        m = re.match(r"^EXPLAIN\s*:\s*(.*)$", line, re.I)
+        if m:
+            explain = m.group(1).strip()
+            continue
+        m = re.match(r"^RISK\s*:\s*(.+)$", line, re.I)
+        if m:
+            r = m.group(1).strip()
+            rm = re.match(r"^(safe|caution|dangerous)\b\s*[—–-]?\s*(.*)$", r, re.I)
+            if rm:
+                risk, reason = rm.group(1).lower(), rm.group(2).strip()
+            else:
+                risk = r.split()[0].lower()
+    if not cmd or cmd.upper() == "NONE":
+        return None, explain, risk, reason
+    return cmd, explain, risk, reason
+
+
+def scan_risk(cmd, ai_risk):
+    """Belt-and-suspenders: override AI's 'safe' if the command is obviously destructive."""
+    if ai_risk == "dangerous":
+        return "dangerous"
+    if (re.search(r"\brm\s+-[a-z]*[rf][a-z]*\b", cmd)
+            or "mkfs" in cmd
+            or re.search(r"\bdd\b.*of=/dev/", cmd)
+            or re.search(r">\s*/dev/sd", cmd)
+            or re.search(r"\b(shutdown|reboot|halt|poweroff)\b", cmd)):
+        return "dangerous"
+    if re.search(r"\bsudo\b", cmd) or re.search(r"\b(chmod|chown|kill|pkill)\b", cmd):
+        if ai_risk == "safe":
+            return "caution"
+    return ai_risk
+
+
+def confirm_cmd(command, explain, risk, reason, auto_yes=False):
+    if auto_yes:
+        return True
+    if not sys.stdin.isatty():
+        print(c("1;31", "stdin is not a terminal — pass --yes to run non-interactively."),
+              file=sys.stderr)
+        return False
+    tag = {
+        "safe":      c("1;36", "Command:"),
+        "caution":   c("1;33", "⚠ Caution:"),
+        "dangerous": c("1;31", "⚠ Dangerous command:"),
+    }.get(risk, c("1;36", "Command:"))
+    print(tag, file=sys.stderr)
+    print("  " + c("1;97", command), file=sys.stderr)
+    if explain:
+        print("  " + c("2", explain), file=sys.stderr)
+    if reason:
+        print("  " + c("2", reason), file=sys.stderr)
+    try:
+        ans = input(c("1;33", "Run it? [y/N]: "))
+    except EOFError:
+        return False
+    return ans.strip().lower() in ("y", "yes")
+
+
+# ---------- shared streaming renderer ----------
+
+def stream_render(active, model, prompt, title, max_tokens,
+                  profile_name=None, debug=False):
+    label = active["provider"]
+    if profile_name:
+        label += f" · {profile_name}"
+    print(f"{c('1;35', '✦ ' + title)} {c('2', '(' + label + ')')}\n", flush=True)
+
+    stop_spin = start_spinner()
+    pending = ""
+    first_token = True
+    t0 = time.time()
+    t_first = None
+
+    def flush(final):
+        nonlocal pending
+        while "\n" in pending:
+            line, pending = pending.split("\n", 1)
+            out = render_line(line)
+            if out is not None:
+                print(out, flush=True)
+        if final and pending.strip():
+            out = render_line(pending)
+            if out is not None:
+                print(out, flush=True)
+            pending = ""
+
+    def on_token(t):
+        nonlocal first_token, t_first, pending
+        if first_token:
+            first_token = False
+            t_first = time.time()
+            stop_spin()
+        pending += t
+        flush(False)
+
+    try:
+        ask({**active, "model": model}, prompt, on_token, max_tokens=max_tokens)
+        stop_spin()
+        flush(True)
+        print()
+        if debug:
+            ttft = f"{int((t_first - t0) * 1000)}ms" if t_first else "n/a"
+            total = int((time.time() - t0) * 1000)
+            print(f"[debug] TTFT {ttft}, total {total}ms, model {model}", file=sys.stderr)
+    except KeyboardInterrupt:
+        stop_spin(); print(); return 130
+    except BrokenPipeError:
+        stop_spin(); return 0
+    except Exception as e:
+        stop_spin(); print(f"\nAI error: {e}", file=sys.stderr); return 1
+    return 0
+
+
 # ---------- setup wizard ----------
 
 def wizard():
@@ -556,7 +703,10 @@ Usage:
   heyai --summary <command>       Run a command and explain its output
   <command> | heyai --summary     Explain piped output
   heyai --explain <command>       Explain a command and its options (does NOT run it)
+  heyai --do "<plain English>"    Translate English -> command, confirm, run, summarize
+  heyai <plain English>           Same as --do (e.g. heyai list files)
   heyai --profile <name> ...      Use a specific profile for this run
+  heyai --yes ...                 Skip the confirmation prompt in --do / bare mode
   heyai profiles                  List saved profiles
   heyai use <name>                Set the default profile
   heyai remove <name>             Delete a profile
@@ -602,19 +752,29 @@ def start_spinner():
 
 def main():
     args = sys.argv[1:]
+
+    # --yes / -y (first or last)
+    auto_yes = False
+    if args and args[0] in ("--yes", "-y"):
+        auto_yes, args = True, args[1:]
+    if args and args[-1] in ("--yes", "-y"):
+        auto_yes, args = True, args[:-1]
+
+    # --profile <name> (extract before subcommands so it works anywhere)
+    profile_flag = None
+    if "--profile" in args:
+        pi = args.index("--profile")
+        profile_flag = args[pi + 1] if pi + 1 < len(args) else None
+        del args[pi:pi + 2]
+
     sub = args[0] if args else None
 
     if not sub or sub in ("--help", "-h", "help"):
-        help_text()
-        return 0
-
+        help_text(); return 0
     if sub in ("--version", "-v"):
-        print(VERSION)
-        return 0
-
+        print(VERSION); return 0
     if sub in ("init", "config"):
-        wizard()
-        return 0
+        wizard(); return 0
 
     if sub == "profiles":
         cf = load_cfg()
@@ -644,23 +804,26 @@ def main():
         print(f"Default profile: {name}" if sub == "use" else f"Removed: {name}")
         return 0
 
-    profile_flag = None
-    if "--profile" in args:
-        pi = args.index("--profile")
-        profile_flag = args[pi + 1] if pi + 1 < len(args) else None
-        del args[pi:pi + 2]
-
-    if not args:
-        help_text()
-        return 1
-
+    # -------- mode resolution --------
     flag = args[0]
-    cmd = args[1:]
+    rest = args[1:]
 
-    if flag not in ("--summary", "--explain"):
-        help_text()
-        return 1
+    if flag == "--summary":
+        mode, cmd, english = "summary", rest, None
+    elif flag == "--explain":
+        mode, cmd, english = "explain", rest, None
+    elif flag == "--do":
+        if not rest:
+            print('Usage: heyai --do "list files"', file=sys.stderr)
+            return 1
+        mode, cmd, english = "do", [], " ".join(rest)
+    elif not flag.startswith("-"):
+        # bare English -> natural-language prompt
+        mode, cmd, english = "do", [], " ".join(args)
+    else:
+        help_text(); return 1
 
+    # -------- config / provider selection --------
     cfg = load_cfg()
     active = None
     wanted = profile_flag or os.environ.get("HEYAI_PROFILE") or cfg.get("default")
@@ -692,13 +855,52 @@ def main():
             print("Not configured. Run: heyai init", file=sys.stderr)
             return 1
 
-    model = (
-        os.environ.get("HEYAI_MODEL")
-        or active.get("model")
-        or PROVIDERS[active["provider"]]["model"]
-    )
+    model = (os.environ.get("HEYAI_MODEL") or active.get("model")
+             or PROVIDERS[active["provider"]]["model"])
+    debug = bool(os.environ.get("HEYAI_DEBUG"))
 
-    is_explain = flag == "--explain"
+    # -------- natural-language mode --------
+    if mode == "do":
+        stop_spin = start_spinner()
+        try:
+            reply = ask({**active, "model": model},
+                        nl_prompt(english, os.getcwd()), max_tokens=400)
+        except Exception as e:
+            stop_spin()
+            print(f"\nAI error: {e}", file=sys.stderr)
+            return 1
+        stop_spin()
+
+        command, explain, risk, reason = parse_nl(reply)
+        if not command:
+            print(c("1;31", "✗ Could not turn that into a shell command."),
+                  file=sys.stderr)
+            if explain:
+                print("  " + c("2", explain), file=sys.stderr)
+            return 1
+
+        risk = scan_risk(command, risk)
+
+        if not confirm_cmd(command, explain, risk, reason, auto_yes):
+            print(c("2", "Aborted."))
+            return 0
+
+        print(f"\n{c('2', '▸ Running:')} {c('1;97', command)}\n", flush=True)
+        r = subprocess.run(command, shell=True, capture_output=True, text=True,
+                           errors="replace")
+        output = ((r.stdout or "") + (r.stderr or ""))[:4000]
+        print(color_output(command, output), flush=True)
+        if r.returncode != 0:
+            print(c("2", f"[exit {r.returncode}]"), flush=True)
+        print()
+
+        return stream_render(active, model,
+                             summary_prompt(command, output),
+                             "AI Summary", 800,
+                             profile_name=wanted, debug=debug)
+
+    # -------- summary / explain modes --------
+    is_explain = (mode == "explain")
     command = None
     output = ""
 
@@ -706,12 +908,11 @@ def main():
         if not cmd:
             print("Usage: heyai --explain <command>", file=sys.stderr)
             return 1
-        command = " ".join(cmd)  # explain never runs the command
+        command = " ".join(cmd)
     elif cmd:
         command = " ".join(cmd)
-        r = subprocess.run(
-            command, shell=True, capture_output=True, text=True, errors="replace"
-        )
+        r = subprocess.run(command, shell=True, capture_output=True, text=True,
+                           errors="replace")
         output = ((r.stdout or "") + (r.stderr or ""))[:4000]
         print(color_output(command, output), flush=True)
     elif not sys.stdin.isatty():
@@ -719,68 +920,13 @@ def main():
         output = sys.stdin.read()[:4000]
         print(color_output("", output), flush=True)
     else:
-        help_text()
-        return 1
+        help_text(); return 1
 
     prompt = explain_prompt(command) if is_explain else summary_prompt(command, output)
     max_tokens = 3000 if is_explain else 800
     title = "Explain" if is_explain else "AI Summary"
-
-    label = active["provider"] + (f" · {wanted}" if wanted else "")
-    provider_part = f"({label})"
-    print(f"{c('1;35', '✦ ' + title)} {c('2', provider_part)}\n", flush=True)
-
-    stop_spin = start_spinner()
-    pending = ""
-    first_token = True
-    t0 = time.time()
-    t_first = None
-
-    def flush(final):
-        nonlocal pending
-        while "\n" in pending:
-            line, pending = pending.split("\n", 1)
-            out = render_line(line)
-            if out is not None:
-                print(out, flush=True)
-        if final and pending.strip():
-            out = render_line(pending)
-            if out is not None:
-                print(out, flush=True)
-            pending = ""
-
-    def on_token(t):
-        nonlocal first_token, t_first, pending
-        if first_token:
-            first_token = False
-            t_first = time.time()
-            stop_spin()
-        pending += t
-        flush(False)
-
-    try:
-        ask({**active, "model": model}, prompt, on_token, max_tokens=max_tokens)
-        stop_spin()
-        flush(True)
-        print()
-        if os.environ.get("HEYAI_DEBUG"):
-            ttft = f"{int((t_first - t0) * 1000)}ms" if t_first else "n/a"
-            total = int((time.time() - t0) * 1000)
-            print(f"[debug] TTFT {ttft}, total {total}ms, model {model}", file=sys.stderr)
-    except KeyboardInterrupt:
-        stop_spin()
-        print()
-        return 130
-    except BrokenPipeError:
-        stop_spin()
-        return 0
-    except Exception as e:
-        stop_spin()
-        print(f"\nAI error: {e}", file=sys.stderr)
-        return 1
-
-    return 0
-
+    return stream_render(active, model, prompt, title, max_tokens,
+                         profile_name=wanted, debug=debug)
 
 if __name__ == "__main__":
     try:
