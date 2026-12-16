@@ -66,7 +66,7 @@ function explainPrompt(command) {
   return `Command: ${command}
 
 Explain this command for a beginner in simple, correct English. Do NOT run it. Reply in EXACTLY this format, with no markdown headings and no extra text:
-SUMMARY: <one clear sentence about what this command does>
+SUMMARY: <five clear sentence about what this command does>
 DETAILS:
 - <short point about what it does, max 12 words>
 - <short point about a common option/flag, max 12 words>
