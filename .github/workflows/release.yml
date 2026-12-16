@@ -42,10 +42,11 @@ jobs:
         with:
           files: out/*.rpm
 
-      - name: Update repo on gh-pages
+            - name: Update repo on gh-pages
         run: |
-          git fetch origin gh-pages
-          git worktree add pages gh-pages
+          git fetch origin gh-pages:refs/remotes/origin/gh-pages
+          git worktree add -B gh-pages pages origin/gh-pages
+          touch pages/.nojekyll
           cp out/*.rpm pages/
           cp RPM-GPG-KEY-heyai pages/
           USER=${GITHUB_REPOSITORY_OWNER}
