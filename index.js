@@ -8,7 +8,7 @@ import readline from "node:readline";
 
 dns.setDefaultResultOrder("ipv4first");
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const DIR = path.join(os.homedir(), ".heyai");
 const CFG = path.join(DIR, "config.json");
 
