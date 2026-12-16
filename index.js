@@ -60,6 +60,20 @@ function saveCfg(cf) {
 const tail = (k) => "…" + k.slice(-4);
 
 // ---------- prompts ----------
+
+// ---------- explain prompt ----------
+function explainPrompt(command) {
+  return `Command: ${command}
+
+Explain this command for a beginner in simple, correct English. Do NOT run it. Reply in EXACTLY this format, with no markdown headings and no extra text:
+SUMMARY: <one clear sentence about what this command does>
+DETAILS:
+- <short point about what it does, max 12 words>
+- <short point about a common option/flag, max 12 words>
+- <short point about when you'd use it, max 12 words>
+(3 to 5 points. Wrap command names and flags in backticks.)
+ATTENTION: <one short line about a risky/destructive option or gotcha, or exactly "Nothing unusual">`;
+}
 function question(q) {
   return new Promise((res) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -221,6 +235,7 @@ Usage:
   heyai init                      Interactive setup (provider, profile name, key)
   heyai --summary <command>       Run a command and explain its output
   <command> | heyai --summary     Explain piped output
+  heyai --explain <command>       Explain what a command does (not run it)
   heyai --profile <name> ...      Use a specific profile for this run
   heyai profiles                  List saved profiles
   heyai use <name>                Set the default profile
@@ -263,7 +278,7 @@ const pi = args.indexOf("--profile");
 if (pi !== -1) { profileFlag = args[pi + 1]; args.splice(pi, 2); }
 
 const [flag, ...cmd] = args;
-if (flag !== "--summary") { help(); process.exit(1); }
+if (flag !== "--summary" && flag !== "--explain") { help(); process.exit(1); }
 
 let cfg = loadCfg();
 let active;
@@ -288,7 +303,15 @@ if (wanted) {
 const model = process.env.HEYAI_MODEL || active.model || PROVIDERS[active.provider].model;
 
 let command, output;
-if (cmd.length) {
+const isExplain = flag === "--explain";
+
+if (isExplain) {
+  if (!cmd.length) {
+    console.error("Usage: heyai --explain <command>");
+    process.exit(1);
+  }
+  command = cmd.join(" ");
+} else if (cmd.length) {
   command = cmd.join(" ");
   const r = spawnSync(command, { shell: true, encoding: "utf8" });
   output = ((r.stdout || "") + (r.stderr || "")).slice(0, 4000);
@@ -299,7 +322,9 @@ if (cmd.length) {
   console.log(output);
 } else { help(); process.exit(1); }
 
-const PROMPT = `Command: ${command}
+const PROMPT = isExplain
+  ? explainPrompt(command)
+  : `Command: ${command}
 
 Output:
 ${mask(output)}
