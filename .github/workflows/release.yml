@@ -30,10 +30,16 @@ jobs:
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
+          mkdir -p ~/.gnupg && chmod 700 ~/.gnupg
+          echo "allow-loopback-pinentry" > ~/.gnupg/gpg-agent.conf
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           KEYID=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
           echo "$KEYID" > keyid
-          echo "%_gpg_name $KEYID" > ~/.rpmmacros
+          cat > ~/.rpmmacros <<EOF
+          %_gpg_name $KEYID
+          %__gpg /usr/bin/gpg
+          %__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase "" --no-secmem-warning -u "%{_gpg_name}" -sbo %{__signature_filename} --digest-algo sha256 %{__plaintext_filename}
+          EOF
           rpmsign --addsign out/*.rpm
           gpg --armor --export "$KEYID" > RPM-GPG-KEY-heyai
 
@@ -42,7 +48,7 @@ jobs:
         with:
           files: out/*.rpm
 
-            - name: Update repo on gh-pages
+      - name: Update repo on gh-pages
         run: |
           git fetch origin gh-pages:refs/remotes/origin/gh-pages
           git worktree add -B gh-pages pages origin/gh-pages
@@ -61,7 +67,7 @@ jobs:
           REPO
           cd pages
           createrepo_c --update .
-          gpg --batch --yes --detach-sign --armor -u "$(cat ../keyid)" repodata/repomd.xml
+          gpg --batch --yes --pinentry-mode loopback --passphrase "" --detach-sign --armor -u "$(cat ../keyid)" repodata/repomd.xml
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add -A
