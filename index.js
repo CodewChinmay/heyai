@@ -81,7 +81,13 @@ async function ask({ provider, key, model }, prompt) {
     body = { model, messages: [{ role: "user", content: prompt }] };
     pick = (d) => d.choices[0].message.content;
   }
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  let res;
+try {
+  res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+} catch (e) {
+  if (e.name === "TimeoutError") throw new Error("Timed out after 30s. Check your network or model name.");
+  throw new Error(`Network error: ${e.cause?.code || e.message}`);
+}
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error?.message || data.message || `HTTP ${res.status}`);
   return pick(data);
