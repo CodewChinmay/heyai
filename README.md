@@ -1,63 +1,65 @@
 # heyai
 
-Run any terminal command and get a plain-English explanation of its output.
-Bring your own API key: Claude, Gemini or OpenAI.
+AI help for your terminal, in plain English. Bring your own API key:
+Claude, OpenAI, Gemini or DeepSeek.
 
 ```bash
-heyai --summary ls -la
-heyai --provider gemini --summary "df -h"
+heyai --summary ls -la          # run a command, explain the output
+heyai --explain "tar -xzvf a.tar.gz"   # explain a command and its options (never runs it)
+ps aux | heyai --summary        # works with pipes
 ```
+
+Folders, files, flags and warnings are highlighted in color. Set `NO_COLOR=1` to turn that off.
 
 ## Install
 
-**npm**
+**Fedora, RHEL 9+, Rocky, Alma, Amazon Linux 2023**
 ```bash
-npm i -g heyai
-```
-
-**dnf / yum (Fedora, RHEL, Rocky, Alma, Amazon Linux)**
-```bash
-sudo curl -o /etc/yum.repos.d/heyai.repo https://CodewChinmay.github.io/heyai/heyai.repo
+sudo curl -o /etc/yum.repos.d/heyai.repo https://codewchinmay.github.io/heyai/heyai.repo
 sudo dnf install heyai
 ```
 
-## Setup
+**pip / pipx (any Linux or macOS with Python 3.8+)**
+```bash
+pipx install git+https://github.com/CodewChinmay/heyai
+```
 
-After installing, run the setup wizard once:
+**From source**
+```bash
+git clone https://github.com/CodewChinmay/heyai && cd heyai
+python3 heyai.py --help
+```
+
+## Setup
 
 ```bash
 heyai init
 ```
 
-It asks for:
-1. **Provider**: Claude, OpenAI, Gemini or DeepSeek
-2. **Profile name**: any label you like, e.g. `neon` or `hydrogen`
-3. **Model**: press Enter for the default
-4. **API key**: typed hidden, then tested live before saving
-
-If you run `heyai --summary ...` before setup, the wizard starts automatically.
+It asks for a provider, a profile name (for example `neon` or `hydrogen`), a model
+(press Enter for the default) and your API key (typed hidden). The key is tested
+before it is saved. If you run heyai before setup, the wizard starts by itself.
 
 ## Profiles
 
-Keep several providers or keys and switch between them:
-
 ```bash
 heyai profiles                       # list
-heyai use hydrogen                   # change default
+heyai use hydrogen                   # change the default
 heyai --profile neon --summary "df -h"
 heyai remove neon
 ```
 
-Env vars `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` work with no setup. `HEYAI_MODEL` overrides the model.
-
-Pipes work too: `ps aux | heyai --summary`
+Environment variables `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and
+`DEEPSEEK_API_KEY` also work with no setup. Other options: `HEYAI_MODEL`,
+`HEYAI_BASE_URL` (OpenAI-compatible servers), `HEYAI_DEBUG=1` (timing).
 
 ## Privacy and safety
 
-- The command output is sent to the AI provider you choose.
-- Secret masking is best-effort. Do not run it on commands that print secrets.
-- heyai executes the command you give it, exactly like your shell would.
-- Your key is stored in `~/.heyai/config.json` with owner-only permissions.
+- Command output is sent to the AI provider you choose.
+- Secret masking is best effort. Do not run heyai on commands that print secrets.
+- `--summary` executes the command you give it, exactly like your shell would.
+- `--explain` never runs the command.
+- Keys are stored in `~/.heyai/config.json` with owner-only permissions.
 
 ## License
 

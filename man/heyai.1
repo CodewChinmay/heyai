@@ -1,0 +1,57 @@
+.TH HEYAI 1 "December 2026" "heyai" "User Commands"
+.SH NAME
+heyai \- plain-English AI help for your terminal
+.SH SYNOPSIS
+.B heyai --summary
+.I command
+.br
+.B heyai --explain
+.I command
+.br
+.B heyai init
+.SH DESCRIPTION
+.B heyai
+runs a command and explains its output in simple English, or explains what a command and its options do without running it. It uses your own API key for Claude, OpenAI, Gemini or DeepSeek.
+.SH COMMANDS
+.TP
+.B init
+Interactive setup: choose a provider, name a profile, enter a model and key. The key is tested before it is saved.
+.TP
+.BI --summary " command"
+Run the command and explain its output. Piped input also works: ps aux | heyai --summary
+.TP
+.BI --explain " command"
+Explain the command and its options. The command is never run.
+.TP
+.B profiles
+List saved profiles.
+.TP
+.BI use " name"
+Set the default profile.
+.TP
+.BI remove " name"
+Delete a profile.
+.TP
+.BI --profile " name"
+Use a specific profile for one run.
+.SH ENVIRONMENT
+.TP
+.B HEYAI_PROFILE
+Profile to use.
+.TP
+.B HEYAI_MODEL
+Override the model.
+.TP
+.B HEYAI_BASE_URL
+Override the endpoint for OpenAI-compatible providers (for example a local server).
+.TP
+.B NO_COLOR
+Turn off colors.
+.SH FILES
+.TP
+.I ~/.heyai/config.json
+Saved profiles and keys (owner-only permissions).
+.SH PRIVACY
+Command output is sent to the AI provider you choose. Secret masking is best effort. Do not run heyai on commands that print secrets.
+.SH AUTHOR
+Chinmay

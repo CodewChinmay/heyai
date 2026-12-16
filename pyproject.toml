@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heyai"
+version = "1.3.0"
+description = "Plain-English AI help for your terminal (bring your own key: Claude, OpenAI, Gemini, DeepSeek)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "Chinmay" }]
+keywords = ["cli", "ai", "terminal", "linux", "devops", "claude", "gemini", "openai", "deepseek"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://github.com/CodewChinmay/heyai"
+
+[project.scripts]
+heyai = "heyai:main"
+
+[tool.setuptools]
+py-modules = ["heyai"]

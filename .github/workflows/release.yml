@@ -12,7 +12,7 @@ jobs:
     container: fedora:latest
     steps:
       - name: Install tools
-        run: dnf install -y git rpm-build rpmdevtools rpm-sign createrepo_c gnupg2 tar gzip
+        run: dnf install -y git python3 rpm-build rpmdevtools rpm-sign createrepo_c gnupg2 tar gzip
 
       - uses: actions/checkout@v4
 
@@ -20,11 +20,22 @@ jobs:
         run: |
           git config --global --add safe.directory '*'
           VER=${GITHUB_REF_NAME#v}
+          echo "$VER" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "Tag must look like v1.2.3"; exit 1; }
           rpmdev-setuptree
-          git archive --prefix=heyai-$VER/ -o ~/rpmbuild/SOURCES/v$VER.tar.gz HEAD
+          mkdir -p /tmp/src
+          git archive --prefix=heyai-$VER/ HEAD | tar -x -C /tmp/src
+          sed -i "s/^VERSION = .*/VERSION = \"$VER\"/" /tmp/src/heyai-$VER/heyai.py
+          sed -i "s/^version = .*/version = \"$VER\"/" /tmp/src/heyai-$VER/pyproject.toml
+          tar -czf ~/rpmbuild/SOURCES/v$VER.tar.gz -C /tmp/src heyai-$VER
           sed -i "s/^Version:.*/Version:        $VER/" heyai.spec
           rpmbuild -ba heyai.spec
           mkdir -p out && cp ~/rpmbuild/RPMS/noarch/*.rpm out/
+
+      - name: Smoke test the RPM
+        run: |
+          dnf install -y ./out/*.rpm
+          heyai --version
+          heyai --help | head -3
 
       - name: Sign RPM
         env:
