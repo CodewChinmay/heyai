@@ -1,33 +1,60 @@
 #!/usr/bin/env node
+import dns from "node:dns";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-const VERSION = "1.1.0";
+dns.setDefaultResultOrder("ipv4first");
+
+const VERSION = "1.2.0";
 const DIR = path.join(os.homedir(), ".heyai");
 const CFG = path.join(DIR, "config.json");
 
 const PROVIDERS = {
-  claude:   { label: "Claude (Anthropic)", env: "ANTHROPIC_API_KEY", model: "claude-haiku-5-5", type: "claude" },
-  openai:   { label: "OpenAI",             env: "OPENAI_API_KEY",    model: "gpt-4o-mini",      type: "openai", url: "https://api.openai.com/v1/chat/completions" },
-  gemini:   { label: "Google Gemini",      env: "GEMINI_API_KEY",    model: "gemini-2.5-flash", type: "gemini" },
-  deepseek: { label: "DeepSeek",           env: "DEEPSEEK_API_KEY",  model: "deepseek-chat",    type: "openai", url: "https://api.deepseek.com/chat/completions" },
+  claude:   { label: "Claude (Anthropic)", env: "ANTHROPIC_API_KEY", model: "claude-haiku-5-5",      type: "claude" },
+  openai:   { label: "OpenAI",             env: "OPENAI_API_KEY",    model: "gpt-4o-mini",           type: "openai", url: "https://api.openai.com/v1/chat/completions" },
+  gemini:   { label: "Google Gemini",      env: "GEMINI_API_KEY",    model: "gemini-3.5-flash-lite", type: "gemini" },
+  deepseek: { label: "DeepSeek",           env: "DEEPSEEK_API_KEY",  model: "deepseek-chat",         type: "openai", url: "https://api.deepseek.com/chat/completions" },
 };
+
+// ---- render ----
+const COLOR = !process.env.NO_COLOR && (process.stdout.isTTY || process.env.FORCE_COLOR);
+const c = (code, s) => (COLOR ? `\x1b[${code}m${s}\x1b[0m` : s);
+const inline = (s) => s
+  .replace(/\*\*(.+?)\*\*/g, (_, t) => c("1;97", t))
+  .replace(/`([^`]+)`/g, (_, t) => c("36", t));
+function renderLine(raw) {
+  const line = raw.replace(/\s+$/, "");
+  if (!line.trim()) return null;
+  let m;
+  if ((m = line.match(/^[\s*#]*SUMMARY[\s:*]*(.*)$/i)))
+    return `${c("1;36", "▌ Summary")}\n  ${inline(m[1])}`;
+  if (line.match(/^[\s*#]*DETAILS[\s:*]*$/i))
+    return `\n${c("1;32", "▌ Details")}`;
+  if ((m = line.match(/^[\s*#]*ATTENTION[\s:*]*(.*)$/i))) {
+    const t = m[1].trim();
+    const ok = !t || /^(nothing|none|no issues|all good)/i.test(t);
+    return `\n${c("1;33", "▌ Attention")}\n  ` + (ok ? c("32", "✔ Nothing unusual") : c("33", "⚠ ") + inline(t));
+  }
+  if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) return `  ${c("32", "•")} ${inline(m[1])}`;
+  return `  ${inline(line.trim())}`;
+}
+// ---- end render ----
 
 // ---------- config ----------
 function loadCfg() {
-  let c;
-  try { c = JSON.parse(fs.readFileSync(CFG, "utf8")); } catch { return { default: null, profiles: {} }; }
-  if (c.provider && c.key && !c.profiles) { // migrate old single-key format
-    c = { default: "default", profiles: { default: { provider: c.provider, key: c.key, model: PROVIDERS[c.provider]?.model } } };
+  let cf;
+  try { cf = JSON.parse(fs.readFileSync(CFG, "utf8")); } catch { return { default: null, profiles: {} }; }
+  if (cf.provider && cf.key && !cf.profiles) {
+    cf = { default: "default", profiles: { default: { provider: cf.provider, key: cf.key, model: PROVIDERS[cf.provider]?.model } } };
   }
-  return { default: c.default || null, profiles: c.profiles || {} };
+  return { default: cf.default || null, profiles: cf.profiles || {} };
 }
-function saveCfg(c) {
+function saveCfg(cf) {
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(CFG, JSON.stringify(c, null, 2), { mode: 0o600 });
+  fs.writeFileSync(CFG, JSON.stringify(cf, null, 2), { mode: 0o600 });
   fs.chmodSync(CFG, 0o600);
 }
 const tail = (k) => "…" + k.slice(-4);
@@ -46,51 +73,82 @@ function hidden(q) {
     stdin.setRawMode(true); stdin.resume(); stdin.setEncoding("utf8");
     let buf = "";
     const onData = (chunk) => {
-      for (const c of chunk) {
-        if (c === "\r" || c === "\n") {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n") {
           stdin.setRawMode(false); stdin.pause(); stdin.off("data", onData);
           process.stdout.write("\n");
           return res(buf.trim());
         }
-        if (c === "\u0003") { process.stdout.write("\n"); process.exit(130); }
-        if (c === "\u007f" || c === "\b") buf = buf.slice(0, -1);
-        else buf += c;
+        if (ch === "\u0003") { process.stdout.write("\n"); process.exit(130); }
+        if (ch === "\u007f" || ch === "\b") buf = buf.slice(0, -1);
+        else buf += ch;
       }
     };
     stdin.on("data", onData);
   });
 }
 
-// ---------- AI call ----------
-async function ask({ provider, key, model }, prompt) {
+// ---------- AI call (streaming) ----------
+async function ask({ provider, key, model }, prompt, onToken) {
   const P = PROVIDERS[provider];
-  let url, headers = { "content-type": "application/json" }, body, pick;
+  let url, headers = { "content-type": "application/json" }, body, extract;
   if (P.type === "claude") {
     url = "https://api.anthropic.com/v1/messages";
     headers["x-api-key"] = key; headers["anthropic-version"] = "2023-06-01";
-    body = { model, max_tokens: 600, messages: [{ role: "user", content: prompt }] };
-    pick = (d) => d.content[0].text;
+    body = { model, max_tokens: 500, stream: true, messages: [{ role: "user", content: prompt }] };
+    extract = (j) => (j.type === "content_block_delta" ? j.delta?.text : "");
   } else if (P.type === "gemini") {
-    url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
     headers["x-goog-api-key"] = key;
-    body = { contents: [{ parts: [{ text: prompt }] }] };
-    pick = (d) => d.candidates[0].content.parts[0].text;
+    body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 500 } };
+    extract = (j) => j.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
   } else {
     url = P.url;
     headers.authorization = `Bearer ${key}`;
-    body = { model, messages: [{ role: "user", content: prompt }] };
-    pick = (d) => d.choices[0].message.content;
+    body = { model, max_tokens: 500, stream: true, messages: [{ role: "user", content: prompt }] };
+    extract = (j) => j.choices?.[0]?.delta?.content || "";
   }
+
   let res;
-try {
-  res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
-} catch (e) {
-  if (e.name === "TimeoutError") throw new Error("Timed out after 30s. Check your network or model name.");
-  throw new Error(`Network error: ${e.cause?.code || e.message}`);
-}
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error?.message || data.message || `HTTP ${res.status}`);
-  return pick(data);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    } catch (e) {
+      if (e.name === "TimeoutError") throw new Error("Timed out after 30s. Check your network or model name.");
+      throw new Error(`Network error: ${e.cause?.code || e.message}`);
+    }
+    if ((res.status === 503 || res.status === 429) && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+      continue;
+    }
+    break;
+  }
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    throw new Error(d.error?.message || d.message || `HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "", full = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith("data:")) continue;
+      const d = line.slice(5).trim();
+      if (!d || d === "[DONE]") continue;
+      try {
+        const t = extract(JSON.parse(d));
+        if (t) { full += t; onToken?.(t); }
+      } catch {}
+    }
+  }
+  return full;
 }
 
 const mask = (t) => t
@@ -153,7 +211,7 @@ async function wizard() {
 function readStdin() {
   return new Promise((res) => {
     let d = ""; process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (c) => (d += c));
+    process.stdin.on("data", (x) => (d += x));
     process.stdin.on("end", () => res(d));
   });
 }
@@ -170,7 +228,7 @@ Usage:
   heyai --version | --help
 
 Providers: ${Object.keys(PROVIDERS).join(", ")}
-Env: HEYAI_PROFILE, HEYAI_MODEL`);
+Env: HEYAI_PROFILE, HEYAI_MODEL, NO_COLOR`);
 
 // ---------- main ----------
 const args = process.argv.slice(2);
@@ -181,21 +239,21 @@ if (sub === "--version" || sub === "-v") { console.log(VERSION); process.exit(0)
 if (sub === "init" || sub === "config") { await wizard(); process.exit(0); }
 
 if (sub === "profiles") {
-  const c = loadCfg();
-  const n = Object.keys(c.profiles);
+  const cf = loadCfg();
+  const n = Object.keys(cf.profiles);
   if (!n.length) { console.log("No profiles. Run: heyai init"); process.exit(0); }
   for (const k of n) {
-    const p = c.profiles[k];
-    console.log(`${k === c.default ? "*" : " "} ${k}  ${p.provider}  ${p.model}  key ${tail(p.key)}`);
+    const p = cf.profiles[k];
+    console.log(`${k === cf.default ? "*" : " "} ${k}  ${p.provider}  ${p.model}  key ${tail(p.key)}`);
   }
   process.exit(0);
 }
 if (sub === "use" || sub === "remove") {
-  const c = loadCfg(), name = args[1];
-  if (!name || !c.profiles[name]) { console.error(`No such profile: ${name || "(none given)"}`); process.exit(1); }
-  if (sub === "use") c.default = name;
-  else { delete c.profiles[name]; if (c.default === name) c.default = Object.keys(c.profiles)[0] || null; }
-  saveCfg(c);
+  const cf = loadCfg(), name = args[1];
+  if (!name || !cf.profiles[name]) { console.error(`No such profile: ${name || "(none given)"}`); process.exit(1); }
+  if (sub === "use") cf.default = name;
+  else { delete cf.profiles[name]; if (cf.default === name) cf.default = Object.keys(cf.profiles)[0] || null; }
+  saveCfg(cf);
   console.log(sub === "use" ? `Default profile: ${name}` : `Removed: ${name}`);
   process.exit(0);
 }
@@ -207,7 +265,6 @@ if (pi !== -1) { profileFlag = args[pi + 1]; args.splice(pi, 2); }
 const [flag, ...cmd] = args;
 if (flag !== "--summary") { help(); process.exit(1); }
 
-// resolve profile
 let cfg = loadCfg();
 let active;
 const wanted = profileFlag || process.env.HEYAI_PROFILE || cfg.default;
@@ -230,21 +287,44 @@ if (wanted) {
 }
 const model = process.env.HEYAI_MODEL || active.model || PROVIDERS[active.provider].model;
 
-// get command + output
 let command, output;
 if (cmd.length) {
   command = cmd.join(" ");
   const r = spawnSync(command, { shell: true, encoding: "utf8" });
-  output = ((r.stdout || "") + (r.stderr || "")).slice(0, 8000);
+  output = ((r.stdout || "") + (r.stderr || "")).slice(0, 4000);
   console.log(output);
 } else if (!process.stdin.isTTY) {
   command = "(piped input)";
-  output = (await readStdin()).slice(0, 8000);
+  output = (await readStdin()).slice(0, 4000);
   console.log(output);
 } else { help(); process.exit(1); }
 
+const PROMPT = `Command: ${command}
+
+Output:
+${mask(output)}
+
+Explain this output for a beginner in simple, correct English. Reply in EXACTLY this format, with no markdown headings and no extra text:
+SUMMARY: <one clear sentence>
+DETAILS:
+- <short point, max 12 words>
+- <short point, max 12 words>
+(3 to 5 points. Wrap file names, commands and values in backticks.)
+ATTENTION: <one short line about anything unusual, risky or failing, or exactly "Nothing unusual">`;
+
 try {
-  const text = await ask({ ...active, model },
-    `Command: ${command}\n\nOutput:\n${mask(output)}\n\nExplain in simple plain English what this output shows. Keep it short and point out anything unusual.`);
-  console.log(`\n--- AI Summary (${active.provider}${wanted ? ", " + wanted : ""}) ---\n${text}`);
-} catch (e) { console.error("AI error:", e.message); process.exit(1); }
+  console.log(`${c("1;35", "✦ AI Summary")} ${c("2", `(${active.provider}${wanted ? " · " + wanted : ""})`)}\n`);
+  let pending = "";
+  const flush = (final) => {
+    let i;
+    while ((i = pending.indexOf("\n")) >= 0) {
+      const out = renderLine(pending.slice(0, i));
+      pending = pending.slice(i + 1);
+      if (out !== null) console.log(out);
+    }
+    if (final && pending.trim()) { console.log(renderLine(pending)); pending = ""; }
+  };
+  await ask({ ...active, model }, PROMPT, (t) => { pending += t; flush(false); });
+  flush(true);
+  console.log();
+} catch (e) { console.error("\nAI error:", e.message); process.exit(1); }
